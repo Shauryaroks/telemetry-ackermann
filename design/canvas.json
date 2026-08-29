@@ -1,0 +1,48 @@
+{
+ "artboards": [
+  {
+   "file": "Main.dc.html",
+   "title": "Telemetry \u00b7 session",
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 900
+  },
+  {
+   "file": "LapCompare.dc.html",
+   "title": "Telemetry \u00b7 lap comparison",
+   "x": 1560,
+   "y": 0,
+   "w": 1440,
+   "h": 900
+  },
+  {
+   "file": "AckermannIdeal.dc.html",
+   "title": "Ackermann \u00b7 ideal",
+   "x": 0,
+   "y": 1060,
+   "w": 1440,
+   "h": 900
+  },
+  {
+   "file": "AckermannActual.dc.html",
+   "title": "Ackermann \u00b7 ideal vs actual",
+   "x": 1560,
+   "y": 1060,
+   "w": 1440,
+   "h": 900
+  }
+ ],
+ "annotations": [
+  {
+   "id": "brief",
+   "x": 0,
+   "y": -170,
+   "w": 520,
+   "text": "OORJA Vehicle System \u2014 dark pit-wall direction.\nCharts drawn from real LOG_03 data (lap 2, 5, 8). Cyan / amber / magenta / violet lap palette validated for colour-blind separation on the dark surface.\nStatic mockups: sliders, tabs and table cells are non-functional here."
+  }
+ ],
+ "launch": {
+  "view": "canvas"
+ }
+}
