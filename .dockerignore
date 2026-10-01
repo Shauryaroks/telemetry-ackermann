@@ -1,6 +1,10 @@
+node_modules
+dist
+.git
 design
+docs
 *.m.txt
-test.js
 CLAUDE.md
 timestamps.txt
 .ignore
+STUDY.md
