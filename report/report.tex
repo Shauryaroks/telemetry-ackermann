@@ -1,0 +1,476 @@
+\documentclass[12pt,a4paper]{report}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx,float,booktabs,tabularx,xcolor,hyperref,tikz,listings,enumitem}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit}
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue}
+\graphicspath{{img/}}
+\setlength{\parskip}{6pt}\setlength{\parindent}{0pt}
+
+\lstdefinelanguage{JavaScript}{
+  keywords={const,let,var,function,return,if,else,for,while,new,import,export,from,default,try,catch,throw,async,await,true,false,null},
+  sensitive=true, comment=[l]{//}, morecomment=[s]{/*}{*/}, string=[b]', morestring=[b]", morestring=[b]`}
+\lstset{language=JavaScript,basicstyle=\ttfamily\small,keywordstyle=\bfseries\color{blue!60!black},
+  commentstyle=\itshape\color{gray},stringstyle=\color{orange!70!black},frame=single,breaklines=true,
+  columns=fullflexible,showstringspaces=false,numbers=left,numberstyle=\tiny\color{gray}}
+
+% placeholder box for screenshots not taken yet
+\newcommand{\shot}[2]{\IfFileExists{#1}{\includegraphics[width=\linewidth]{#1}}{\fbox{\parbox[c][5cm][c]{0.9\linewidth}{\centering\textit{Screenshot: #2}\\\texttt{#1}}}}}
+
+\tikzset{box/.style={draw,rounded corners,align=center,minimum height=1cm,inner sep=6pt,fill=gray!8},
+  arr/.style={-{Stealth},thick}, actor/.style={draw,circle,minimum size=6mm}}
+
+\begin{document}
+
+% ============================== COVER ==============================
+\begin{titlepage}
+\centering
+{\large UCS553: Enterprise Web Application}\\[0.6cm]
+{\Large\bfseries Mini Project Report}\\[1.2cm]
+{\LARGE\bfseries OORJA Vehicle System:\\[0.2cm] Telemetry Analysis, Ackermann Steering\\ and Live Remote Telemetry}\\[1.5cm]
+Under the Guidance of\\[0.2cm]
+{\bfseries Dr. ABC, XYZ}\\
+Assistant Professor\\
+Thapar Institute of Engineering and Technology\\[1.5cm]
+Submitted By:\\[0.2cm]
+\begin{tabular}{ll}
+Roll Number & Student 1\\
+Roll Number & Student 2\\
+Roll Number & Student 3\\
+\end{tabular}\\[1.5cm]
+Computer Science Engineering Department\\
+Thapar Institute of Engineering and Technology, Patiala\\[1cm]
+In Partial Fulfilment of the Requirements for the Degree of\\
+Bachelor of Engineering in Computer Engineering\\
+at\\
+Thapar Institute of Engineering and Technology, Patiala\\[1cm]
+November 2026
+\end{titlepage}
+
+% ============================== ABSTRACT ==============================
+\begin{abstract}
+The OORJA Vehicle System is a single-page web application built for the OORJA student race car. It brings three engineering tools into one browser interface. The \textbf{telemetry module} loads the car's data logger file (CSV), removes invalid readings, splits the session into laps, derives distance and braking, acceleration and cornering regions, and plots speed, RPM and inertial (g-force) data for single laps or side-by-side lap comparison. The \textbf{Ackermann module} computes the ideal outer front wheel angle for a given inner wheel angle from the vehicle's wheelbase and track, and compares the car's measured steering geometry against this ideal, reporting the maximum deviation. The \textbf{teleop (remote telemetry) module} streams vehicle data from a Node.js server to every phone or laptop on the same Wi-Fi network over a WebSocket, so the team can watch the car's data live from anywhere in the pit.
+
+The frontend is written in React and built with Vite; charts use Plotly.js. The backend is a Node.js server using the \texttt{ws} library. All engineering calculations live in one pure module that is verified by an automated self-test against values from the team's original MATLAB tools.
+\end{abstract}
+
+\tableofcontents
+\listoffigures
+
+% ============================== CHAPTER 1 ==============================
+\chapter{Introduction}
+
+\section{Introduction to the Project}
+OORJA is a student-built race car. During testing, an on-board data logger records one row of data every second: speed, motor RPM, battery and motor temperature, battery voltage, three-axis acceleration (Gx, Gy, Gz) and the current lap number. In parallel, the steering design was analysed with two separate MATLAB scripts, one for ideal Ackermann geometry and one comparing ideal with measured angles.
+
+This project replaces those scattered tools with one web application that any team member can open in a browser, with no MATLAB licence and no installation on the viewing device.
+
+\section{Problem Statement}
+\begin{itemize}[nosep]
+  \item Raw logger files are thousands of rows long and contain glitches (speeds above 97\,km/h that the car cannot reach), idle periods and non-contiguous lap rows. Reading them by hand is slow and error-prone.
+  \item Comparing laps requires aligning them on distance, which the logger does not record.
+  \item Steering geometry analysis lived in MATLAB, which not every team member has.
+  \item During testing, only the person at the laptop could see the data. Team members around the car had no live view.
+\end{itemize}
+
+\section{Objectives of the Project}
+\begin{enumerate}[nosep]
+  \item Parse and clean logger CSV files and segment them into laps automatically.
+  \item Derive distance, acceleration and driving regions (braking, accelerating, cornering) from the logged channels.
+  \item Visualise a lap with a shared cursor across all charts, and compare up to eight laps.
+  \item Implement the Ackermann steering equation interactively and compare measured geometry with the ideal.
+  \item Stream telemetry live to multiple devices over a local Wi-Fi network.
+  \item Verify all calculations automatically against the original MATLAB results.
+\end{enumerate}
+
+\section{Scope of the Project}
+\textbf{In scope:} offline analysis of logger CSV files, Ackermann geometry analysis, live broadcast of telemetry on a local network, deployment as a static site (Docker) or with the live server.
+
+\textbf{Out of scope:} a radio link from the car (the live stream currently replays a recorded log, see Section~\ref{sec:limits}), user accounts, and GPS track maps (the available log has no GPS fix).
+
+% ============================== CHAPTER 2 ==============================
+\chapter{System Design}
+
+\section{System Architecture}
+The system follows a client--server architecture. The browser application holds all analysis logic, so the telemetry and Ackermann modules work even without the server. The server is needed only for the live teleop stream and for storing uploaded logs in the session database.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=1.2cm and 1.6cm]
+\node[box] (csv) {Logger file\\\texttt{LOG\_03.CSV}};
+\node[box,right=of csv,minimum width=4cm] (srv) {\textbf{Node.js server}\\\texttt{server.js}\\static files, REST API, WebSocket};
+\node[box,above=0.9cm of srv] (db) {\textbf{SQLite database}\\\texttt{data/oorja.db}};
+\draw[arr,<->] (srv) -- node[right]{store / fetch sessions} (db);
+\node[box,below=1.6cm of srv,minimum width=7cm] (app) {\textbf{React application (browser)}\\Telemetry \;|\; Ackermann \;|\; Teleop};
+\node[box,below=of app] (core) {\textbf{core.js}\\parsing, cleaning, laps, regions, Ackermann maths};
+\node[box,left=of core] (plotly) {Plotly.js\\charts};
+\node[box,right=of app] (phone) {Other devices\\on the Wi-Fi};
+\draw[arr] (csv) -- node[above]{read} (srv);
+\draw[arr] (srv) -- node[right,align=left]{HTTP: page, /api\\WS: live rows} (app);
+\draw[arr] (srv) -| node[pos=0.25,above]{WS broadcast} (phone);
+\draw[arr] (app) -- (core);
+\draw[arr] (app) -| (plotly);
+\end{tikzpicture}
+\caption{System architecture}
+\end{figure}
+
+\section{Use Case Diagram}
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+\node[actor,label=left:Race engineer] (eng) at (0,0) {};
+\node[actor,label=left:Pit crew member] (crew) at (0,-4) {};
+\node[draw,thick,minimum width=8cm,minimum height=8.6cm] (sys) at (6,-2.3) {};
+\node[anchor=north] at (sys.north) {\textbf{OORJA Vehicle System}};
+\foreach \t/\y/\n in {Load logger CSV/0.8/u1, Analyse a lap/-0.3/u2, Compare laps/-1.4/u3, Analyse steering geometry/-2.5/u4, Edit measured angles/-3.6/u5, Watch live telemetry/-4.7/u6, Reopen stored session/-5.6/u7}
+  \node[draw,ellipse,minimum width=5.4cm] (\n) at (6,\y) {\t};
+\foreach \n in {u1,u2,u3,u4,u5,u6,u7} \draw (eng) -- (\n.west);
+\draw (crew) -- (u6.west);
+\end{tikzpicture}
+\caption{Use case diagram}
+\end{figure}
+
+\section{Class Diagram (Module and Component Diagram)}
+The project is written in JavaScript in a functional style and defines no classes. The equivalent structure is a set of \textbf{ES modules} (files that export functions) and \textbf{React components} (functions that return a piece of the user interface). Figure~\ref{fig:modules} shows them in UML class notation: each box is a module or component, with its state or exported functions listed.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[every node/.style={draw,align=left,font=\small,fill=gray!8,inner sep=5pt}]
+\node (app) at (0,0) {\textbf{App} \textit{(component)}\\\rule[3pt]{3.6cm}{0.4pt}\\ state: laps, view\\ loads CSV, chooses view};
+\node (srv) at (6,0) {\textbf{server.js}\\\rule[3pt]{3.6cm}{0.4pt}\\ HTTP static server\\WebSocket replay};
+\node (tel) at (-5,-3.4) {\textbf{Telemetry}\\\rule[3pt]{3.6cm}{0.4pt}\\ Session view\\Compare view};
+\node (ack) at (0,-3.4) {\textbf{Ackermann}\\\rule[3pt]{3.6cm}{0.4pt}\\ state: L, w, $\delta_i$, mode\\ideal / actual};
+\node (tp) at (5,-3.4) {\textbf{Teleop}\\\rule[3pt]{3.6cm}{0.4pt}\\ state: rows, connected\\WebSocket client};
+\node (plot) at (-4,-7) {\textbf{Plot} \textit{(component)}\\\rule[3pt]{3.6cm}{0.4pt}\\ wraps Plotly.react\\used by all three views};
+\node (core) at (2.5,-7.4) {\textbf{core.js} \textit{(module)}\\\rule[3pt]{3.6cm}{0.4pt}\\ parseCSV(), segment()\\regions(), smooth()\\idealOuter(), innerFromOuter()\\deviation(), maxDeviation()};
+\foreach \c in {tel,ack,tp} \draw[arr] (app.south) -- (\c.north);
+\draw[arr,dashed] (tel.south) -- (plot.north);
+\foreach \c in {tel,ack,tp} \draw[arr,dashed] (\c.south) -- (core.north);
+\draw[arr,dashed] (srv.east) -| ++(1.2,-4) |- (core.east);
+\draw[arr,dotted,<->] (tp.north) -- node[draw=none,fill=none,right]{WebSocket} (srv.south);
+\end{tikzpicture}
+\caption{Module and component diagram (solid: renders, dashed: uses)}\label{fig:modules}
+\end{figure}
+
+\section{Activity Diagram}
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=0.55cm,every node/.style={font=\small}]
+\node[circle,fill=black,minimum size=3mm] (s) {};
+\node[box,below=of s] (a1) {User loads CSV};
+\node[box,below=of a1] (a2) {Parse rows (\texttt{parseCSV})};
+\node[box,below=of a2] (a3) {Group rows by lap, drop idle first/last lap};
+\node[draw,diamond,aspect=2.5,below=of a3,inner sep=1pt] (d) {Speed $>$ 97 km/h?};
+\node[box,right=1.2cm of d] (bad) {Mark as invalid (NaN)};
+\node[box,below=of d] (a4) {Integrate distance, compute stats};
+\node[box,below=of a4] (a5) {Detect brake / accel / corner regions};
+\node[box,below=of a5] (a6) {Render charts and lap list};
+\node[circle,draw,double,fill=black,minimum size=3mm,below=of a6] (e) {};
+\draw[arr] (s)--(a1); \draw[arr] (a1)--(a2); \draw[arr] (a2)--(a3); \draw[arr] (a3)--(d);
+\draw[arr] (d)--node[above]{yes}(bad); \draw[arr] (d)--node[right]{no}(a4); \draw[arr] (bad) |- (a4);
+\draw[arr] (a4)--(a5); \draw[arr] (a5)--(a6); \draw[arr] (a6)--(e);
+\end{tikzpicture}
+\caption{Activity diagram: loading and processing a log}
+\end{figure}
+
+\section{Database Design / ER Diagram}
+Every uploaded CSV is stored in a SQLite database so that any analysis can be traced back to the exact file it came from. The schema has two tables in a one-to-many relationship: one \texttt{session} (an upload) has many \texttt{samples} (logger rows).
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[every node/.style={draw,align=left,font=\small,fill=gray!8,inner sep=5pt}]
+\node (s) at (0,0) {\textbf{sessions}\\\rule[3pt]{4.2cm}{0.4pt}\\ \underline{id} INTEGER PK\\ filename TEXT\\ sha256 TEXT UNIQUE\\ ingested\_at TEXT\\ total\_rows INTEGER\\ laps INTEGER\\ dropped INTEGER\\ csv TEXT (original file)};
+\node (m) at (7,0) {\textbf{samples}\\\rule[3pt]{4.2cm}{0.4pt}\\ \textit{session\_id} INTEGER FK\\ packet\_id, ts, lap INTEGER\\ speed, rpm REAL\\ bat\_temp, motor\_temp REAL\\ volts REAL\\ gx, gy, gz REAL};
+\draw[thick] (s.east) -- node[draw=none,fill=none,above,pos=0.12]{1} node[draw=none,fill=none,above,pos=0.88]{N} (m.west);
+\end{tikzpicture}
+\caption{ER diagram of the session database}
+\end{figure}
+
+\begin{itemize}[nosep]
+  \item \texttt{sha256} is a fingerprint of the file; the \texttt{UNIQUE} constraint prevents storing the same file twice.
+  \item \texttt{csv} keeps the original file byte for byte, for exact back-tracing.
+  \item \texttt{samples.session\_id} references \texttt{sessions.id} with \texttt{ON DELETE CASCADE}; an index on \texttt{(session\_id, lap)} speeds up per-lap queries.
+\end{itemize}
+
+Table~\ref{tab:csv} gives the record format of the logger file that is ingested.
+
+\begin{table}[H]\centering
+\begin{tabularx}{\linewidth}{lX}
+\toprule Field & Meaning \\ \midrule
+PacketID & Row sequence number \\
+Timestamp & Unix time of the sample (s) \\
+Lat, Long & GPS position (zero in the available log: no fix) \\
+Speed & Vehicle speed (km/h) \\
+RPM & Motor speed (revolutions per minute) \\
+BatTemp, MotorTemp & Battery and motor temperature (\textdegree C) \\
+Volts & Battery voltage (V) \\
+DistR, DistL & Distance sensors (not used) \\
+Gx, Gy, Gz & Longitudinal, lateral, vertical acceleration (g) \\
+Lap & Lap number \\ \bottomrule
+\end{tabularx}
+\caption{Logger record format}\label{tab:csv}
+\end{table}
+
+\section{Module Description}
+\begin{description}
+  \item[Telemetry: Session.] Shows speed, RPM and Gx/Gy/Gz for the selected laps with one shared cursor (scrubber, click or play). Braking, acceleration and cornering regions are shaded on the speed trace. A side panel shows readings at the cursor and lap statistics.
+  \item[Telemetry: Compare.] Overlays up to eight laps against distance, with a table of per-lap maxima and averages; the best value in each column is highlighted.
+  \item[Ackermann: Ideal.] Inputs: wheelbase $L$, kingpin track $w$ and inner angle $\delta_i$. Output: the ideal outer angle $\delta_o$, the full $\delta_o(\delta_i)$ curve, a top-view schematic with the turn centre, and a reference table.
+  \item[Ackermann: Actual.] Compares measured outer angles with the ideal curve, plots the deviation $\Delta\delta_o = \delta_{o,\mathrm{actual}} - \delta_{o,\mathrm{ideal}}$ and reports the maximum deviation within a chosen range. The measured table is editable in place or importable from CSV.
+  \item[Teleop (live telemetry).] The server broadcasts logger rows over a WebSocket; every connected device shows live tiles (lap, speed, RPM, temperatures, voltage, g) and rolling charts of the last 120 samples.
+\end{description}
+
+% ============================== CHAPTER 3 ==============================
+\chapter{Implementation}
+
+\section{Technologies and Tools Used}
+\begin{table}[H]\centering
+\begin{tabularx}{\linewidth}{lX}
+\toprule Technology & Use \\ \midrule
+JavaScript (ES2022) & Language for the whole project \\
+React 19 & User interface, built from components and hooks \\
+Vite & Development server and production build \\
+Plotly.js & Interactive charts \\
+Node.js & Server runtime and test runner \\
+\texttt{ws} & WebSocket server library \\
+SQLite (\texttt{node:sqlite}) & Session database \\
+Docker, nginx & Static deployment \\
+Git, GitHub & Version control \\
+MATLAB & Original reference scripts used to validate results \\ \bottomrule
+\end{tabularx}
+\caption{Technologies}
+\end{table}
+
+\section{Project Structure}
+\begin{lstlisting}[language={},numbers=none]
+telemetry-ackermann/
+|-- index.html          Vite entry page
+|-- src/
+|   |-- main.jsx        mounts the React app
+|   |-- App.jsx         header, navigation, CSV loading, view switching
+|   |-- Telemetry.jsx   Session and Compare views
+|   |-- Ackermann.jsx   Ideal and Actual steering views
+|   |-- Teleop.jsx      live telemetry viewer (WebSocket client)
+|   |-- Plot.jsx        small wrapper around Plotly
+|   |-- charts.js       shared colours and chart helpers
+|   |-- core.js         pure data processing and Ackermann maths
+|   `-- styles.css      dark "pit wall" theme
+|-- public/LOG_03.CSV   sample logger file
+|-- server.js           Node server: static files, REST API, WebSocket stream
+|-- db.js               SQLite schema: ingest, list and fetch sessions
+|-- test.js             automated self-check of core.js
+|-- vite.config.js      build config, dev proxy for the WebSocket
+`-- Dockerfile          build, then serve with nginx
+\end{lstlisting}
+
+\section{Description of Modules and Components}
+JavaScript has no Java-style classes or interfaces in this project. Their roles are filled as follows:
+\begin{table}[H]\centering
+\begin{tabularx}{\linewidth}{lX}
+\toprule Java concept & Equivalent here \\ \midrule
+Class with methods & ES module exporting functions (\texttt{core.js}) \\
+UI class / panel & React function component (\texttt{Telemetry}, \texttt{Ackermann}, \texttt{Teleop}) \\
+Fields / instance state & \texttt{useState} hooks inside a component \\
+Constructor arguments & Component \emph{props} (inputs passed from the parent) \\
+Interface (contract) & Shared data shape, e.g.\ every lap is \texttt{\{id, t, d, sp, rpm, gx, gy, gz, stats, regions\}} \\
+Lifecycle methods & \texttt{useEffect} (run code after render, e.g.\ open a WebSocket) \\
+\bottomrule
+\end{tabularx}
+\caption{Java concepts and their JavaScript equivalents}
+\end{table}
+
+\textbf{core.js} is deliberately free of any user-interface code, so the same functions run in the browser, in the Node server and in the test script.
+
+\section{Implementation of Major Modules}
+\subsection{Lap segmentation}
+Rows are grouped by lap number in a \texttt{Map}. The first and last lap ids are idle padding and are dropped. Because lap rows are not contiguous in wall-clock time, time is taken as the sample index at 1\,Hz. Distance is integrated from speed: $d_i = d_{i-1} + v_i/3.6 \cdot \Delta t$.
+
+\subsection{Driving regions}
+Speed is smoothed with a 5-point moving average, differentiated to obtain longitudinal acceleration in g, and each sample is labelled \emph{brake} ($< -0.08$\,g), \emph{accel} ($> 0.08$\,g) or \emph{corner} ($|G_y| > 0.08$\,g). Runs shorter than 3 samples are discarded as noise.
+
+\subsection{Ackermann geometry}
+For a car turning about a centre on the rear-axle line, the inner and outer front wheels satisfy
+\[ \cot\delta_o = \frac{w}{L} + \cot\delta_i \]
+where $L$ is the wheelbase and $w$ the kingpin track. The inverse, $\cot\delta_i = \cot\delta_o - w/L$, makes the $\delta_o$ input bidirectional.
+
+\subsection{Live telemetry stream}
+The server reads the log once, then every 200\,ms sends the next row as JSON to every connected WebSocket client (5$\times$ the logger's 1\,Hz rate), looping at the end. Each browser keeps a rolling window of the last 120 rows and redraws its tiles and charts on every message. If the connection drops, the client retries every 2 seconds.
+
+\section{Exception Handling}
+JavaScript uses \texttt{try}/\texttt{catch} and guard checks rather than Java's checked exceptions. The project handles failures at its boundaries:
+\begin{itemize}[nosep]
+  \item \textbf{Invalid sensor data:} speeds above 97\,km/h become \texttt{NaN} and are skipped by all statistics instead of corrupting them.
+  \item \textbf{Invalid uploads:} a file without the logger's \texttt{Speed} and \texttt{Lap} columns is refused with HTTP 400 and a reason; uploads over 20\,MB get 413; a failed ingest is rolled back.
+  \item \textbf{Malformed network messages:} the server wraps \texttt{JSON.parse} in \texttt{try}/\texttt{catch} and ignores bad messages, so one faulty client cannot crash it.
+  \item \textbf{Missing files and path traversal:} the static server answers 404 for missing files and refuses paths outside the build folder (403/404).
+  \item \textbf{Lost connection:} the WebSocket \texttt{onclose} handler marks the view as disconnected and reconnects automatically.
+  \item \textbf{Mathematical edge cases:} $\delta_i = 0$ returns $0$ instead of dividing by $\tan 0$; inputs are clamped to valid ranges; an empty deviation range returns \texttt{null} and the UI shows ``no data in range''.
+\end{itemize}
+
+\section{Collection Framework Usage}
+JavaScript's built-in collections replace Java's Collection Framework:
+\begin{table}[H]\centering
+\begin{tabularx}{\linewidth}{llX}
+\toprule JavaScript & Java equivalent & Used for \\ \midrule
+\texttt{Array} & \texttt{ArrayList} & rows, lap channels, rolling live window (\texttt{push}/\texttt{shift}) \\
+\texttt{Map} & \texttt{HashMap} & grouping rows by lap id; lap id $\rightarrow$ colour \\
+\texttt{Set} & \texttt{HashSet} & connected WebSocket clients (\texttt{wss.clients}) \\
+\texttt{map}/\texttt{filter}/\texttt{reduce} & Streams API & cleaning, statistics, chart series \\ \bottomrule
+\end{tabularx}
+\caption{Collections used}
+\end{table}
+
+\section{Database Connectivity}
+The server opens the database with Node's built-in \texttt{node:sqlite} module and exposes it through a small REST API:
+\begin{table}[H]\centering
+\begin{tabularx}{\linewidth}{lX}
+\toprule Request & Result \\ \midrule
+\texttt{POST /api/sessions?name=x.csv} & stores the uploaded CSV; returns \texttt{\{id, duplicate\}} \\
+\texttt{GET /api/sessions} & lists stored sessions, newest first \\
+\texttt{GET /api/sessions/:id/csv} & returns the original file \\ \bottomrule
+\end{tabularx}
+\caption{Session API}
+\end{table}
+Ingestion runs inside a transaction, so a session and all of its samples are saved together or not at all, and every query uses prepared statements, which prevents SQL injection. In the browser, the \emph{Logs} button opens a panel with two choices: \emph{Upload new CSV}, which analyses the file immediately and then posts it to the API, or a table of previously uploaded sessions (file, upload time, laps, samples, rejected rows), where clicking a row reloads that session's original file.
+
+\begin{lstlisting}
+export function ingest(db, filename, text) {
+  const sha256 = crypto.createHash('sha256').update(text).digest('hex');
+  const old = db.prepare('SELECT id FROM sessions WHERE sha256 = ?').get(sha256);
+  if (old) return { id: old.id, duplicate: true };       // same file: no copy
+  const rows = Core.parseCSV(text);
+  const { laps, dropped } = Core.segment(rows);
+  db.exec('BEGIN');
+  try {
+    const { lastInsertRowid: id } = db.prepare('INSERT INTO sessions (...) VALUES (?, ...)')
+      .run(filename, sha256, new Date().toISOString(), rows.length, laps.length, dropped, text);
+    for (const r of rows) add.run(id, r.PacketID, r.Timestamp, r.Lap, r.Speed, ...);
+    db.exec('COMMIT');
+    return { id: Number(id), duplicate: false };
+  } catch (e) { db.exec('ROLLBACK'); throw e; }          // nothing half-saved
+}
+\end{lstlisting}
+
+\section{Important Code Snippets}
+\textbf{Ackermann equation (core.js)}
+\begin{lstlisting}
+const cot = x => 1 / Math.tan(x), acot = x => Math.atan(1 / x);
+export function idealOuter(di, L, w) {
+  return di === 0 ? 0 : deg(acot(w / L + cot(rad(di))));
+}
+export function innerFromOuter(dO, L, w) {
+  return dO === 0 ? 0 : deg(acot(cot(rad(dO)) - w / L));
+}
+\end{lstlisting}
+
+\textbf{Distance integration (core.js)}
+\begin{lstlisting}
+const d = [0];
+for (let i = 1; i < sp.length; i++) {
+  const v = isNaN(sp[i]) ? (isNaN(sp[i - 1]) ? 0 : sp[i - 1]) : sp[i];
+  d.push(d[i - 1] + v / 3.6 * SAMPLE_DT);   // km/h -> m/s, times 1 s
+}
+\end{lstlisting}
+
+\textbf{Broadcasting live telemetry (server.js)}
+\begin{lstlisting}
+const rows = Core.parseCSV(fs.readFileSync(path.join(HERE, 'public', 'LOG_03.CSV'), 'utf8'));
+let i = rows.findIndex(r => r.Lap === 1);   // skip idle rows
+setInterval(() => {
+  const msg = JSON.stringify(rows[i]);
+  wss.clients.forEach(client => client.send(msg));
+  i = (i + 1) % rows.length;                // loop the log
+}, 1000 / SPEEDUP);
+\end{lstlisting}
+
+\textbf{Receiving it in React (Teleop.jsx)}
+\begin{lstlisting}
+useEffect(() => {
+  let ws, retry, stopped = false;
+  function connect() {
+    ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.onopen = () => setConnected(true);
+    // new row in, oldest row out once we have more than KEEP (120)
+    ws.onmessage = e => setRows(prev => [...prev, JSON.parse(e.data)].slice(-KEEP));
+    ws.onclose = () => { setConnected(false); if (!stopped) retry = setTimeout(connect, 2000); };
+  }
+  connect();
+  return () => { stopped = true; clearTimeout(retry); ws.close(); };
+}, []);
+\end{lstlisting}
+
+\section{Testing}
+\texttt{npm test} runs \texttt{test.js}, which checks the core module with Node's \texttt{assert}: the ideal outer angle for $L = 1060$\,mm, $w = 750$\,mm, $\delta_i = 20^\circ$ equals the MATLAB result ($16.14^\circ$); the inverse function round-trips; the maximum deviation over the measured table is $-3.44^\circ$ at $\delta_i = 45^\circ$; and the real log segments into 8 laps with 20 invalid rows removed.
+
+\subsection{Test datasets}
+Besides the real log \texttt{LOG\_03.CSV}, four \textbf{simulated} logs were generated to exercise the interface with richer data than the real log provides (its temperature and voltage channels are constant and it has no GPS fix). They use exactly the logger's format and conventions: 1\,Hz sampling, an idle lap 0 in the pits and an idle final lap, and the real log's RPM-to-speed ratio (about 19.3). Speed comes from a point-mass lap model (corner speed limited by grip, straights limited by acceleration and braking), with driver variation between laps and sensor noise added. These files test the software; they are not measurements from the car.
+
+\begin{table}[H]\centering
+\begin{tabularx}{\linewidth}{lX}
+\toprule File & Scenario \\ \midrule
+\texttt{LOG\_04\_endurance.csv} & 12 laps of a 1.1\,km circuit; motor and battery warm up, voltage sags \\
+\texttt{LOG\_05\_autocross.csv} & 5 laps of a tight cone course with high lateral g \\
+\texttt{LOG\_06\_skidpad.csv} & figure-of-eight on 9\,m circles: steady cornering \\
+\texttt{LOG\_07\_sensor\_faults.csv} & 8 laps with 14 injected speed spikes, an RPM dropout and a temperature dropout \\
+\texttt{ackermann\_measured\_v2.csv} & 40 measured steering angle pairs for the Ackermann import \\ \bottomrule
+\end{tabularx}
+\caption{Test datasets (simulated)}
+\end{table}
+
+% ============================== CHAPTER 4 ==============================
+\chapter{Results and Screenshots}
+The screenshots below were taken from the React build running in a browser, loaded with the test datasets of Section~3.9.1.
+
+\section{Main Application Screen}
+\begin{figure}[H]\centering\shot{session.png}{Telemetry session view}\caption{Telemetry session view: endurance log, laps 1, 5, 10 and 12 overlaid, with braking, acceleration and cornering regions shaded}\end{figure}
+
+\section{Functional Screenshots}
+\begin{figure}[H]\centering\shot{compare.png}{Lap comparison}\caption{Lap comparison against distance, with the best value in each column highlighted}\end{figure}
+\begin{figure}[H]\centering\shot{ack.png}{Ackermann ideal mode}\caption{Ackermann: ideal geometry for $L = 1060$\,mm, $w = 750$\,mm}\end{figure}
+\begin{figure}[H]\centering\shot{ack-actual.png}{Ackermann actual vs ideal}\caption{Ackermann: imported measured angles against the ideal curve, with the deviation plot and maximum deviation}\end{figure}
+\begin{figure}[H]\centering\shot{logs.png}{Logs panel}\caption{Logs panel: upload a new CSV or reopen a session stored in the database}\end{figure}
+\begin{figure}[H]\centering\shot{teleop.png}{Teleop live view on laptop}\caption{Teleop: live telemetry streamed from the server}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.38\linewidth]{teleop-phone.png}\caption{Teleop on a phone-sized screen}\end{figure}
+
+\section{Input and Output Demonstrations}
+\begin{table}[H]\centering
+\begin{tabularx}{\linewidth}{XX}
+\toprule Input & Output \\ \midrule
+\texttt{LOG\_03.CSV} (real, 12\,758 rows) & 8 laps, 20 invalid speed rows removed \\
+\texttt{LOG\_04\_endurance.csv} & 12 laps of 83--93\,s, top speed 60\,km/h, max lateral 0.72\,g \\
+\texttt{LOG\_05\_autocross.csv} & 5 laps of about 47\,s, max lateral 0.76\,g \\
+\texttt{LOG\_07\_sensor\_faults.csv} & 8 laps; exactly the 14 injected speed spikes rejected \\
+$L = 1060$, $w = 750$, $\delta_i = 20^\circ$ & $\delta_o = 16.14^\circ$ \\
+Built-in measured table, range $0$--$45^\circ$ & Max deviation $-3.44^\circ$ at $\delta_i = 45^\circ$ \\
+\texttt{ackermann\_measured\_v2.csv}, range $0$--$45^\circ$ & Max deviation $+3.21^\circ$ at $\delta_i = 39^\circ$ \\
+Server running, phone opens \texttt{/\#teleop} & Live tiles and charts update 5 times per second \\ \bottomrule
+\end{tabularx}
+\caption{Sample inputs and outputs}
+\end{table}
+
+\section{Error Handling Demonstrations}
+\begin{figure}[H]\centering\shot{faults.png}{Sensor fault log}\caption{Sensor-fault log: the validation panel reports 14 rejected samples, and the speed trace shows no spikes}\end{figure}
+\begin{itemize}[nosep]
+  \item Glitched speed samples appear as gaps in the speed chart and ``---'' in readouts, not as spikes.
+  \item Stopping the server switches the Teleop status to ``not connected''; restarting it reconnects automatically.
+  \item Requesting \texttt{/../../etc/passwd} from the server returns an error instead of the file.
+  \item A deviation range containing no data shows ``no data in range''.
+\end{itemize}
+
+\section{Limitations and Future Work}\label{sec:limits}
+\begin{itemize}[nosep]
+  \item The live stream replays a recorded log; a radio or Bluetooth link from the car's microcontroller would replace only the data source in \texttt{server.js}.
+  \item No authentication: anyone on the same network can view the stream.
+  \item The database has no access control: anyone on the network can upload or download sessions.
+  \item The available log has no GPS fix, so no track map is drawn.
+\end{itemize}
+
+% ============================== REFERENCES ==============================
+\chapter*{References}\addcontentsline{toc}{chapter}{References}
+\begin{enumerate}
+  \item React documentation, \url{https://react.dev}
+  \item Vite documentation, \url{https://vite.dev}
+  \item Plotly JavaScript documentation, \url{https://plotly.com/javascript/}
+  \item Node.js documentation, \url{https://nodejs.org/docs}
+  \item \texttt{ws}: a Node.js WebSocket library, \url{https://github.com/websockets/ws}
+  \item MDN Web Docs: WebSocket API, \url{https://developer.mozilla.org/en-US/docs/Web/API/WebSocket}
+  \item I. Fette and A. Melnikov, \emph{RFC 6455: The WebSocket Protocol}, IETF, 2011.
+  \item T. D. Gillespie, \emph{Fundamentals of Vehicle Dynamics}, SAE International, 1992.
+  \item W. F. Milliken and D. L. Milliken, \emph{Race Car Vehicle Dynamics}, SAE International, 1995.
+\end{enumerate}
+
+\end{document}
